@@ -1,29 +1,37 @@
-# Chiama il sito ogni 20 minuti, e ogni mezzo minuto quando un video sta per uscire. Repo pubblico: i minuti sono gratis e qui dentro non c'è niente di riservato.
+# Sempre accesa: chiama il sito ogni 2 minuti, e ogni mezzo minuto quando un video sta per uscire o è appena uscito.
+# Ogni giro dura quasi 3 ore e alla fine fa partire il successivo. Repo pubblico: i minuti sono gratis e qui dentro non c'è niente di riservato.
 name: sveglia
 on:
   schedule:
-    - cron: "7,27,47 * * * *"   # tutto il giorno: dal sito si può scegliere qualsiasi ora
+    - cron: "7,27,47 * * * *"   # riserva: se la catena si interrompe, riparte da qui
   workflow_dispatch:
-concurrency: {group: sveglia, cancel-in-progress: false}
-permissions: {contents: write}
+concurrency: {group: sveglia, cancel-in-progress: false}   # una sola alla volta: le altre aspettano o si annullano
+permissions: {contents: write, actions: write}
 jobs:
   sveglia:
     runs-on: ubuntu-latest
-    timeout-minutes: 175   # GitHub la fa partire anche con 70 minuti di ritardo: il sito la tiene accesa da due ore prima
+    timeout-minutes: 180
     steps:
-      - name: chiama finché c'è un video vicino all'orario
-        env: {SITO_URL: "${{ secrets.SITO_URL }}", SVEGLIA_CHIAVE: "${{ secrets.SVEGLIA_CHIAVE }}"}
+      - name: chiama il sito
+        id: chiama
+        env: {SITO_URL: "${{ secrets.SITO_URL }}", SVEGLIA_CHIAVE: "${{ secrets.SVEGLIA_CHIAVE }}", DURATA: "10200"}
         run: |
-          errori=0
-          for i in $(seq 1 320); do
+          errori=0; SECONDS=0
+          while [ $SECONDS -lt $DURATA ]; do
             r=$(curl -sS -m 60 -X POST -H "Authorization: Bearer $SVEGLIA_CHIAVE" "$SITO_URL/api/pubblica" 2>/dev/null || true)
             case "$r" in
-              *'"fine":true'*) echo "niente da fare"; exit 0;;
-              *'"fine":false'*) errori=0;;
-              *) errori=$((errori+1)); echo "nessuna risposta ($errori)"; [ $errori -ge 8 ] && exit 1;;
+              *'"fine":true'*) errori=0; pausa=120;;
+              *'"fine":false'*) errori=0; pausa=30;;
+              *) errori=$((errori+1)); pausa=30; echo "nessuna risposta ($errori)"; if [ $errori -ge 8 ]; then pausa=300; fi;;
             esac
-            sleep 30
+            sleep $pausa
           done
+          echo "catena=si" >> "$GITHUB_OUTPUT"
+          if [ $errori -ge 8 ]; then exit 1; fi   # il sito non risponde da un pezzo: GitHub avvisa
+      - name: fa partire la prossima             # solo dopo un giro intero, così un guasto non la fa ripartire di continuo
+        if: ${{ always() && steps.chiama.outputs.catena == 'si' }}
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: gh workflow run sveglia.yml -R "$GITHUB_REPOSITORY" --ref main
       - uses: actions/checkout@v4
       - name: resta attiva                       # GitHub spegne le sveglie dei repo pubblici fermi da 60 giorni
         run: |
